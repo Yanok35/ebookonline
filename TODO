@@ -7,15 +7,14 @@
  - Screen display : check tablet/phone dimension.
 
 # Users history
- - Per user, count number of time a book was open, per day
-   History of book read
- - Ability to sort books per its popularity, nb of time user had opened it
- - Ability to sort books per user's current interest (most recent open, to oldest)
+ - Ability to sort books per its popularity, nb of time user (or all users?) had opened it
  - Add ability to give a score (5x star like  style maybe)
- - Add ability to take some notes on a book
+ - Ability to get a reflink on a given note, to get direct URL access from other website
  - Droit a l'oubli 30j après un livre lu non consulté et qui n'est plus dans la base.
 
 # User admin
+ - Like bookadmin page, add a user-admin page ?
+ - User-profile page, where all user can have their "stats", nb of book read, etc.
  - Make user dynamics ? add/remove, change passwd ? or keep this using file editions.
  - i18n to support multiple languages
  
