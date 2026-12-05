@@ -103,7 +103,7 @@ def test_gunicorn_logger(root_handlers):
 # The fail2ban filter of resources/: prefregex keeps the content of the
 # messages of the application logger, after the journal prefix (simplified
 # here), then the failregex of each mode are anchored at its beginning.
-FAIL2BAN_FILTER = Path(__file__).parents[2] / "resources" / "fail2ban-filter.conf.sample"
+FAIL2BAN_FILTER = Path(__file__).parents[2] / "resources" / "fail2ban" / "ebookonline-filter.conf"
 PREFREGEX = r"^\S+ \S+\[\d+\]: app: (?P<content>.+)$"
 # <ADDR>: an IP address
 ADDR = r"(?P<addr>[0-9a-fA-F:.]+)"

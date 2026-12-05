@@ -266,28 +266,30 @@ The address is the client given by the reverse proxy (see
 `BEHIND_REVERSE_PROXY`), always before the user name or the path, which the
 client chooses. fail2ban reads them from the journal.
 
-Install the filter of `resources/fail2ban-filter.conf.sample` and the jails
-of `resources/fail2ban-jail.local.sample` (one per kind of failure, with its
-own threshold):
+Install the filter `resources/fail2ban/ebookonline-filter.conf` and the
+jails of `resources/fail2ban/ebookonline-jail.conf` (one per kind of failure,
+with its own threshold), under the same names:
 
 ```bash
-sudo install -m 644 -o root -g root resources/fail2ban-filter.conf.sample \
-    /etc/fail2ban/filter.d/ebookonline.conf
-sudo install -m 644 -o root -g root resources/fail2ban-jail.local.sample \
-    /etc/fail2ban/jail.d/ebookonline.local
+sudo install -m 644 -o root -g root resources/fail2ban/ebookonline-filter.conf \
+    /etc/fail2ban/filter.d/
+sudo install -m 644 -o root -g root resources/fail2ban/ebookonline-jail.conf \
+    /etc/fail2ban/jail.d/
 ```
 
-The files are copied, not linked: fail2ban runs as root, and a jail can run
-any command as an action. A symbolic link to a file of the project would let
-whoever can write in the project directory (e.g. the user of the server) run
-commands as root. Copy them again after an update of the samples.
+The files are copied rather than linked: fail2ban runs as root, and a jail
+can run any command as an action. A symbolic link to a file of the project
+would let whoever can write in the project directory (e.g. the user of the
+server) run commands as root. Copy them again after an update of the
+project. A link is only safe when the files, and every directory of their
+path, belong to root and only root can write in them.
 
 `journalmatch` (in the filter) must name the systemd unit of the server.
 Check the filter on the journal, then the jails:
 
 ```bash
-fail2ban-regex systemd-journal 'ebookonline[mode=auth]'
-fail2ban-regex systemd-journal 'ebookonline[mode=notfound]'
+fail2ban-regex systemd-journal 'ebookonline-filter[mode=auth]'
+fail2ban-regex systemd-journal 'ebookonline-filter[mode=notfound]'
 fail2ban-client reload
 fail2ban-client status ebookonline-notfound
 ```
