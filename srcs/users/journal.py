@@ -110,3 +110,9 @@ def _closed(session):
 def reading_sessions(path, user=None):
     """ {sha1: [(start, minutes)]} of the journal path, for user """
     return sessions(read_events(path, user))
+
+
+def reading_minutes(path, user=None):
+    """ {sha1: total reading minutes} of the journal path, for user """
+    return {sha1: sum(minutes for _, minutes in found)
+            for sha1, found in reading_sessions(path, user).items()}
