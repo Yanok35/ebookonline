@@ -128,6 +128,8 @@
             var sorted = $('#display-sorted').is(':checked');
             if (sorted)
                 url = url + '&sorted=true'; // optional parameter
+            if ($('#display-read').is(':checked'))
+                url = url + '&read=true'; // optional parameter
             Http.open("GET", url);
             Http.send();
 
@@ -232,13 +234,23 @@
                 else
                     booklistSearch(searchPattern, pinnedBookFilter);
             });
-            // Checkbox toggling event activated to change the ordering of the book list
-            $('#display-sorted').on("change", function(event) {
-                var searchPattern = $('#input-search-pattern').val();
-                if (searchPattern == "") {
+            // The two selectors of the book list, one at a time: the recent
+            // additions first, or only the books read by the user, the
+            // longest read first (the search and the pinned books filter
+            // then look among them)
+            function selectorChanged(checkbox, other) {
+                if (checkbox.checked)
+                    $(other).prop('checked', false);
+                if (searching())
+                    booklistSearch($('#input-search-pattern').val(), $('#search-pinned-book').is(':checked'));
+                else
                     resetViewToFirstSubset();
-                    // booklistSearch(searchPattern, pinnedBookFilter, sortedBookList);
-                }
+            }
+            $('#display-sorted').on("change", function(event) {
+                selectorChanged(this, '#display-read');
+            });
+            $('#display-read').on("change", function(event) {
+                selectorChanged(this, '#display-sorted');
             });
             // Typing anywhere in the page goes to the search bar, without
             // clicking it first: focusing it during keydown makes the browser
@@ -265,6 +277,8 @@
             url='/browser_search?pat=' + encodeURIComponent(pattern);
             if (pinned)
                 url = url + '&pinned=true'; // optional parameter
+            if ($('#display-read').is(':checked'))
+                url = url + '&read=true'; // optional parameter
             Http.open("GET", url);
             Http.send();
 
@@ -320,6 +334,8 @@
                     <a href="{{ url_for('timeline.timeline_page') }}">Mes lectures</a> |
                     La librairie contient <a id="book-count" href="{{ url_for('admin.book_list') }}">{{ nbBooklist }} livres</a>
                     <input type="checkbox" id="display-sorted">ajouts récents</input>
+                    <input type="checkbox" id="display-read"
+                           title="Les livres que vous avez lus, du plus longtemps lu au moins lu">les plus lus</input>
                     |
                 </div>
                 <div id="info-filtres">Filtre sur les livres

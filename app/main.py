@@ -30,6 +30,7 @@ from app import is_read_only
 from app.auth import current_user_key, login_required
 from srcs.library.fileops import INCOMING_DIR, BookFileError, BookFileExists
 from srcs.library.operations import add_book, incoming_exists
+from srcs.users.journal import reading_minutes
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -190,6 +191,18 @@ def upload_check():
     return jsonify(existing=[n for n in names if incoming_exists(current_app.bookdir, n)])
 
 
+def most_read(books):
+    """
+    The books read by the logged in user (journal of the reader events),
+    the longest read first, then by file name
+    """
+    events_file = current_app.config.get("READER_EVENTS_FILE")
+    minutes = reading_minutes(events_file, current_user_key()) if events_file else {}
+    read = [b for b in books if b.sha1 in minutes]
+    read.sort(key=lambda b: (-minutes[b.sha1], b.filename))
+    return read
+
+
 @main.route('/browser_subset', methods=['GET', 'POST'])
 @login_required
 def browser_subset():
@@ -197,7 +210,10 @@ def browser_subset():
 
     s = d.get_booklist()
     sorted = request.values.get('sorted')
-    if sorted:
+    if request.values.get('read'):
+        s = most_read(s)
+        current_app.logger.debug("Books read by the user: %d", len(s))
+    elif sorted:
         s = d.sort_by_date()
         current_app.logger.debug("Books sorted by date: %d", len(s))
 
@@ -224,6 +240,9 @@ def browser_search():
         current_app.logger.debug("Pinned books: %d", len(s))
     else:
         s = d.get_booklist()
+    if request.values.get('read'):
+        # the books read by the user, the longest read first
+        s = most_read(s)
 
     pattern = request.values.get('pat')
     if pattern:
