@@ -304,10 +304,13 @@ def _page_resources(doc, page, length, font_bytes, shared):
 def optimizable(stats):
     """
     Whether the resources per page (srcs/pdf/transformations.py) may lighten
-    the book: a page declares too many resources
+    the book: a page declares too many resources, and many images (those
+    shared by the pages); a page heavy of its own images is not lightened
     """
-    return bool(stats) and not stats.get("error") \
-        and stats["resources"]["max"] > SHARED_RESOURCES_BYTES
+    if not stats or stats.get("error"):
+        return False
+    res = stats["resources"]
+    return res["max"] > SHARED_RESOURCES_BYTES and res["max_images"] > SHARED_RESOURCES_IMAGES
 
 
 def _mb(n):

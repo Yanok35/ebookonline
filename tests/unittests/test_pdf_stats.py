@@ -205,6 +205,19 @@ def test_show(app, book):
 
 # --- optimization from the book page
 
+@pytest.mark.parametrize("resources, expected", [
+    # many images shared by the pages
+    ({"max": 12 * pdfstats.MB, "max_images": 300}, True),
+    # a page heavy of its own images: nothing to gain (an image is not
+    # lightened by the resources per page)
+    ({"max": 20 * pdfstats.MB, "max_images": 7}, False),
+    ({"max": 5 * pdfstats.MB, "max_images": 300}, False),
+])
+def test_optimizable(resources, expected):
+    assert pdfstats.optimizable({"resources": resources}) is expected
+    assert not pdfstats.optimizable({"error": "can not read"}) and not pdfstats.optimizable(None)
+
+
 def test_optimize_from_the_book_page(app, client, monkeypatch):
     import re
 
@@ -221,6 +234,8 @@ def test_optimize_from_the_book_page(app, client, monkeypatch):
     # then declares a quarter of the resources)
     heaviest = pdfstats.measure(root / "Shared.pdf")["resources"]["max"]
     monkeypatch.setattr(pdfstats, "SHARED_RESOURCES_BYTES", heaviest // 2)
+    # (every page declares the 4 images)
+    monkeypatch.setattr(pdfstats, "SHARED_RESOURCES_IMAGES", 3)
     fragment = client.get(f"/bookadmin/{old_sha1}/pdfstats").text
     assert 'value="Optimiser le PDF"' in fragment
     csrf = re.search(r'name="optimize-csrf_token" type="hidden" value="([^"]+)"', fragment).group(1)
