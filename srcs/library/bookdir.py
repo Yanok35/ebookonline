@@ -172,20 +172,21 @@ class BookDir:
                 sublist.append(b)
         return sublist
 
-    def search(self, pattern, books=None):
+    def search(self, pattern, books=None, ranked=True):
         """
         Typo tolerant search in 'books' (default: all present books), most
-        relevant first. See srcs/library/search.py.
+        relevant first, or in their order when not ranked. See
+        srcs/library/search.py.
         """
         if books is None:
             books = self.get_booklist()
-        return fuzzy_search(books, pattern)
+        return fuzzy_search(books, pattern, ranked)
 
-    def sort_by_date(self):
-        return sorted(
-            self.get_booklist(),
-            key=lambda b: (-b.mtime, b.filename)
-        )
+    def sort_by_date(self, books=None):
+        """ 'books' (default: all present books), the latest added first """
+        if books is None:
+            books = self.get_booklist()
+        return sorted(books, key=lambda b: (-b.mtime, b.filename))
 
     def get_list_of_category(self):
         categories = []
