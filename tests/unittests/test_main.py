@@ -201,6 +201,17 @@ def test_library_asks_the_next_subset_near_the_end(client):
     assert "nextSubset = 0;" in show and "params = listParams();" in show
 
 
+def test_library_list_replaced_without_blank(client, book):
+    """ the list shown stays until the new one comes, the books it shows keep their box """
+    assert f'<div class="book-box" data-sha1="{book.sha1}">' in client.get(
+        "/browser_subset?subset-id=0").text
+    html = client.get("/browser_lazy").text
+    show = html[html.index("function showList("):]
+    show = show[:show.index("\n        }\n")]
+    assert "innerHTML" not in show and "reusable.set(box.dataset.sha1, box);" in show
+    assert "reusable.get(box.dataset.sha1)" in html
+    assert "replaceList(boxes);" in html
+
 
 def test_library_ctrl_a_selects_the_search_pattern(client):
     """ out of a text field, Ctrl+A (Cmd+A) selects the search pattern, not the page """
