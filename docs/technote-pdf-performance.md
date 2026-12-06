@@ -155,8 +155,12 @@ first page (`keeps_first_page`, then the thumbnail is kept), the text
 ### The optimization: resources per page
 
 `ResourcesPerPage`: MuPDF rewrites the content stream of each page with
-the resources it uses only (`page.clean_contents(sanitize=True)`), then
-saves the file compacted (`garbage=3`, `deflate`). It keeps the first page
+the resources it uses only (`page.clean_contents(sanitize=True)`); the
+copies of an image (the same stream and dictionary, in distinct objects,
+`srcs/pdf/duplicates.py`) are replaced by the first one; then the file is
+saved compacted (`garbage=3`, `deflate`). The copies are found by a hash
+of the streams: `garbage=4` of PyMuPDF finds them too, but compares every
+stream (45 s for the book below). It keeps the first page
 and the text (the thumbnail and the metadata analysis are renamed). Its
 checks, besides the common ones: the text of every page, the rendering of
 the first pages, the middle one and the last one compared at 30 %
@@ -166,10 +170,20 @@ resources ("nothing to gain"), so that a sha1 does not change for
 nothing.
 
 Book page: a button "Optimiser le PDF" in "Structure du PDF" when a page
-declares more than 10 MB of resources; the message tells the resources of
-the heaviest page before and after. On the book of 80.9 MB: 3.2 s, the
-heaviest page from 74.3 MB to 1.7 MB, the first page of the reader at
-20 Mbit/s from 11.1 s (21.9 MB downloaded) to 2.1 s (1.0 MB).
+declares more than 10 MB of resources, and either more than 20 images
+(resources shared by the pages) or copies of an image for the most part
+(warning "Images en double"); a page heavy of its own distinct images is
+not lightened. The message tells the resources of the heaviest page
+before and after. On the book of 80.9 MB: 3.2 s, the heaviest page from
+74.3 MB to 1.7 MB, the first page of the reader at 20 Mbit/s from 11.1 s
+(21.9 MB downloaded) to 2.1 s (1.0 MB). On a book of 63.4 MB and 434
+pages, whose page 2 declares 4 copies of an image of 5 MB: 26 s (the save
+with `garbage=3`: about 20 s), the page from 19.5 MB to 4.9 MB, the file
+46.4 MB.
+
+The transformation runs in a process of its own (`transform()`): PyMuPDF
+keeps the GIL for the whole of the save, which stopped the other threads
+of the server, and the gunicorn worker was killed (`WORKER TIMEOUT`).
 
 ### `transform(bookdir, sha1, transformation)`, under the scan lock
 

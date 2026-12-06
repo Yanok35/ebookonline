@@ -671,6 +671,31 @@ def test_optimize(library):
         transform(library, book.sha1, ResourcesPerPage())
 
 
+def test_optimize_copies_of_images(library):
+    """ the copies of an image replaced by one: the same rendering, a lighter page """
+    import pymupdf
+    from srcs.pdf import stats as pdfstats
+    from srcs.pdf.transformations import ResourcesPerPage, same_rendering
+    from tests.unittests.test_pdf_stats import book_with_copies
+
+    root = Path(library.dirpath)
+    book_with_copies(root / "Copies.pdf")
+    library.rescan()
+    book = library.find_book_by_filename("Copies.pdf")
+    transformation = ResourcesPerPage()
+    transform(library, book.sha1, transformation)
+
+    stats = pdfstats.measure(root / "Copies.pdf")
+    assert stats["images"]["copies"] == 0
+    with pymupdf.open(root / "Copies.pdf") as doc:
+        # the same image drawn 4 times
+        assert len(doc[0].get_images(full=True)) == 4 and len({i[0] for i in doc[0].get_images(full=True)}) == 1
+        with pymupdf.open(root / "Trash" / "Copies (original).pdf") as old:
+            assert all(same_rendering(old, doc, n) for n in range(doc.page_count))
+    before, after = transformation.gain
+    assert after < before / 3
+
+
 def test_optimize_refused(library, book):
     from srcs.pdf.transformations import ResourcesPerPage
 

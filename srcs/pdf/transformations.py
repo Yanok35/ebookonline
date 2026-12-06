@@ -33,6 +33,7 @@ follow).
 import pymupdf
 
 from srcs.pdf import cover as pdfcover
+from srcs.pdf import duplicates
 from srcs.common.files import FileOperationError
 
 
@@ -121,9 +122,11 @@ class ResourcesPerPage(Transformation):
     Each page declares only the resources (images, fonts, ...) it uses:
     some books share one resource dictionary between all their pages, and
     the reader downloads all of it before drawing any page (see
-    docs/technote-pdf-performance.md). Lossless: the same pages, the same
-    rendering. The resources of the heaviest page, before and after, are
-    in self.gain once checked.
+    docs/technote-pdf-performance.md). The copies of an image are replaced
+    by one (srcs/pdf/duplicates.py): some books declare several copies of
+    a large image on a page. Lossless: the same pages, the same rendering.
+    The resources of the heaviest page, before and after, are in self.gain
+    once checked.
     """
 
     name = "resources per page"
@@ -144,6 +147,8 @@ class ResourcesPerPage(Transformation):
                     # the content streams rewritten, with the resources
                     # they use only
                     page.clean_contents(sanitize=True)
+                # (the copies then unused: removed by the save)
+                duplicates.redirect(doc, duplicates.copies(doc))
                 doc.save(dst, garbage=3, deflate=True)
             except Exception as e:
                 raise FileOperationError(f"{self.name}: {e}") from None

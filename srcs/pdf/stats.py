@@ -40,13 +40,15 @@ import statistics
 import pymupdf
 
 from srcs.common.files import atomic_write
+from srcs.pdf import duplicates
 
 
 log = logging.getLogger(__name__)
 
 # Version of the indicators: a cache file of another version is measured
 # again
-STATS_VERSION = 1
+# 2: the copies of images, the resources of the pages without them
+STATS_VERSION = 2
 SUFFIX = ".pdfstats.json"
 
 MB = 1024 * 1024
@@ -199,6 +201,7 @@ def _measure(doc, pdf_path):
                       "type3": subtypes.get("Type3", 0), "kinds": dict(subtypes)}
 
     # --- images
+    copies = duplicates.copies(doc)
     pixels = []
     filters = collections.Counter()
     colorspaces = collections.Counter()
@@ -227,6 +230,9 @@ def _measure(doc, pdf_path):
         "cmyk": colorspaces.get("DeviceCMYK", 0),
         "jpx": filters.get("JPXDecode", 0),
         "soft_masks": soft_masks,
+        # copies of another image (the same stream and dictionary)
+        "copies": len(copies),
+        "copies_bytes": sum(length.get(x, 0) for x in copies),
     }
     stats["bytes"] = {k: by_kind.get(k, 0) for k in ("images", "fonts", "content", "other")}
 
@@ -240,7 +246,7 @@ def _measure(doc, pdf_path):
     shared = {}
     for page in doc:
         try:
-            page_resources = _page_resources(doc, page, length, font_bytes, shared)
+            page_resources = _page_resources(doc, page, length, font_bytes, shared, copies)
         except Exception as e:
             # a damaged page: left out of the indicators of the pages
             log.debug("PDF indicators of %s, page %d: %s", pdf_path, page.number + 1, e)
@@ -259,22 +265,26 @@ def _measure(doc, pdf_path):
         stats["resources"] = {
             "median": int(statistics.median(r[0] for r in resources)),
             "max": heaviest[0], "max_page": heaviest[1],
+            # (each image once: the copies of an image replaced by one)
+            "max_unique": max(r[3] for r in resources),
             "max_images": max(r[2] for r in resources),
             "pages_over": sum(1 for r in resources if r[0] > SHARED_RESOURCES_BYTES),
         }
     else:
         stats["content"] = {"median": 0, "max": 0, "max_page": None}
-        stats["resources"] = {"median": 0, "max": 0, "max_page": None,
+        stats["resources"] = {"median": 0, "max": 0, "max_page": None, "max_unique": 0,
                               "max_images": 0, "pages_over": 0}
     return stats
 
 
-def _page_resources(doc, page, length, font_bytes, shared):
+def _page_resources(doc, page, length, font_bytes, shared, copies):
     """
     (size of its content streams, (bytes of the resources it declares, page
-    number, images declared), annotations) of a page. shared: the (bytes,
-    images) of the resource dictionaries already measured (a book may share
-    one dictionary of hundreds of images between its pages)
+    number, images declared, bytes without the copies of images),
+    annotations) of a page. shared: the (bytes, images, bytes without the
+    copies) of the resource dictionaries already measured (a book may share
+    one dictionary of hundreds of images between its pages); copies: the
+    copies of images (duplicates.copies())
     """
     content = sum(length.get(x, 0) for x in page.get_contents())
     # the same resources: the same dictionary, referenced ("12 0 R") or
@@ -283,7 +293,7 @@ def _page_resources(doc, page, length, font_bytes, shared):
     # page tree, measured for each page
     key = _key(doc, page.xref, "Resources")
     if key is not None and key in shared:
-        page_bytes, n_images = shared[key]
+        page_bytes, n_images, unique_bytes = shared[key]
     else:
         declared = set()
         n_images = 0
@@ -294,23 +304,33 @@ def _page_resources(doc, page, length, font_bytes, shared):
                 declared.add(img[1])     # its soft mask
         for xobj in page.get_xobjects():
             declared.add(xobj[0])
-        page_bytes = sum(length.get(x, 0) for x in declared)
-        page_bytes += sum(font_bytes.get(f[0], 0) for f in page.get_fonts(full=True))
+        fonts = sum(font_bytes.get(f[0], 0) for f in page.get_fonts(full=True))
+        page_bytes = sum(length.get(x, 0) for x in declared) + fonts
+        unique_bytes = sum(length.get(x, 0) for x in {copies.get(x, x) for x in declared}) + fonts
         if key is not None:
-            shared[key] = (page_bytes, n_images)
-    return content, (page_bytes, page.number + 1, n_images), len(page.annot_xrefs())
+            shared[key] = (page_bytes, n_images, unique_bytes)
+    return content, (page_bytes, page.number + 1, n_images, unique_bytes), len(page.annot_xrefs())
+
+
+def _copies_heavy(res):
+    """ Whether the heaviest page would lose most of its resources without the copies of images """
+    from srcs.pdf.transformations import OPTIMIZATION_MIN_GAIN
+
+    return res.get("max_unique", res["max"]) <= OPTIMIZATION_MIN_GAIN * res["max"]
 
 
 def optimizable(stats):
     """
-    Whether the resources per page (srcs/pdf/transformations.py) may lighten
-    the book: a page declares too many resources, and many images (those
-    shared by the pages); a page heavy of its own images is not lightened
+    Whether the optimization (srcs/pdf/transformations.py) may lighten the
+    book: a page declares too many resources, and many images (those shared
+    by the pages), or copies of an image for the most part; a page heavy of
+    its own distinct images is not lightened
     """
     if not stats or stats.get("error"):
         return False
     res = stats["resources"]
-    return res["max"] > SHARED_RESOURCES_BYTES and res["max_images"] > SHARED_RESOURCES_IMAGES
+    return res["max"] > SHARED_RESOURCES_BYTES \
+        and (res["max_images"] > SHARED_RESOURCES_IMAGES or _copies_heavy(res))
 
 
 def _mb(n):
@@ -327,6 +347,9 @@ def warnings(stats):
         out.append(f"Ressources partagées : la page {res['max_page']} déclare {res['max_images']} images, "
                    f"{_mb(res['max'])} chargés avant son affichage ({res['pages_over']} pages au-delà de "
                    f"{_mb(SHARED_RESOURCES_BYTES)}).")
+    elif res["max"] > SHARED_RESOURCES_BYTES and _copies_heavy(res):
+        out.append(f"Images en double : la page {res['max_page']} charge {_mb(res['max'])} avant son "
+                   f"affichage, {_mb(res['max_unique'])} sans les copies d'une même image.")
     elif res["max"] > SHARED_RESOURCES_BYTES:
         out.append(f"Page lourde : la page {res['max_page']} charge {_mb(res['max'])} avant son affichage.")
     img = stats["images"]
