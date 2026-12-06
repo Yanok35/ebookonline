@@ -192,6 +192,18 @@ def test_library_asks_the_next_subset_near_the_end(client):
     assert "nextSubset" not in search and "scrolledSinceSearch = false;" in search
 
 
+
+def test_library_ctrl_a_selects_the_search_pattern(client):
+    """ out of a text field, Ctrl+A (Cmd+A) selects the search pattern, not the page """
+    html = client.get("/browser_lazy").text
+    keydown = html[html.index('$(document).on("keydown"'):]
+    keydown = keydown[:keydown.index("\n            });\n")]
+    shortcut = keydown[keydown.index('event.key.toLowerCase() === "a"'):]
+    assert shortcut.index("event.preventDefault();") < shortcut.index("search.focus();") \
+        < shortcut.index("search.select();")
+    # (already in a text field: left to the browser)
+    assert keydown.index("event.target === search") < keydown.index('=== "a"')
+
 def test_book_reader_touch_screen(client, book):
     html = client.get(f"/reader/{book.sha1}").text
     # full screen: a button, shown on a touch screen only
