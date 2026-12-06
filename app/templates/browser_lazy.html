@@ -96,9 +96,14 @@
          * asked when the end of the list comes near (#book-view-end, seen
          * by an IntersectionObserver: also on a tablet, where the bar of
          * the browser changes the height of the window), one at a time (in
-         * their order), until a subset is not full (the last one). Below a
-         * search, the next subsets of the library are added as well, when
-         * the reader scrolls down (not at once below short results).
+         * their order), until a subset is not full (the last one).
+         *
+         * The list is sorted first, if a sort is checked (one at a time:
+         * the recent additions, or the books most read), then filtered (the
+         * pinned books, the search pattern), in this order; without a sort,
+         * the books matching the pattern come the most relevant first. A
+         * change of these widgets shows the list again, from its first
+         * subset.
          */
         var SUBSET_SIZE = {{ subset_size }};
         // asked this much before the end of the list (px)
@@ -106,17 +111,49 @@
         var nextSubset = 0;
         var request = null;
         var exhausted = false;
-        // the reader scrolled (wheel, finger, keyboard) since the results
-        // of a search were shown
-        var scrolledSinceSearch = true;
-
-        function searching() {
-            return $('#input-search-pattern').val() !== "" || $('#search-pinned-book').is(':checked');
-        }
+        // the parameters of the list shown (listParams() when it was asked)
+        var params = "";
 
         function nearEnd() {
             var end = document.getElementById('book-view-end');
             return end && end.getBoundingClientRect().top < window.innerHeight + NEAR_END;
+        }
+
+        function pattern() {
+            return $('#input-search-pattern').val().trim();
+        }
+
+        // the sort and the filters of the list, from the widgets
+        function listParams() {
+            var p = "";
+            if ($('#display-sorted').is(':checked'))
+                p += '&sorted=true';
+            if ($('#display-read').is(':checked'))
+                p += '&read=true';
+            if ($('#search-pinned-book').is(':checked'))
+                p += '&pinned=true';
+            if (pattern() !== "")
+                p += '&pat=' + encodeURIComponent(pattern());
+            return p;
+        }
+
+        // what the list shows, e.g. "| 3 livres épinglés pour « python »,
+        // les ajouts récents d'abord"; nothing for the whole library, in
+        // its order
+        function infoText(count) {
+            var plural = count > 1 ? 's' : '';
+            var text = ' | ' + count + ' livre' + plural;
+            if ($('#search-pinned-book').is(':checked'))
+                text += ' épinglé' + plural;
+            if (pattern() !== "")
+                text += ' pour « ' + pattern() + ' »';
+            if ($('#display-sorted').is(':checked'))
+                text += ", les ajouts récents d'abord";
+            else if ($('#display-read').is(':checked'))
+                text += ", les plus lus d'abord";
+            else if (pattern() !== "")
+                text += ", les plus pertinents d'abord";
+            return listParams() === "" ? "" : text;
         }
 
         function appendBooklistSubset() {
@@ -124,17 +161,11 @@
                 return;
             var subset = nextSubset++;
             const Http = request = new XMLHttpRequest();
-            url='/browser_subset?subset-id=' + subset;
-            var sorted = $('#display-sorted').is(':checked');
-            if (sorted)
-                url = url + '&sorted=true'; // optional parameter
-            if ($('#display-read').is(':checked'))
-                url = url + '&read=true'; // optional parameter
-            Http.open("GET", url);
+            Http.open("GET", '/browser_subset?subset-id=' + subset + params);
             Http.send();
 
             Http.onreadystatechange = (e) => {
-                // (a request cancelled by resetViewToFirstSubset(): ignored)
+                // (a request cancelled by showList(): ignored)
                 if (Http.readyState != Http.DONE || Http !== request)
                     return;
                 request = null;
@@ -143,6 +174,8 @@
                     nextSubset = subset;
                     return;
                 }
+                if (subset === 0)
+                    $('#info-text').text(infoText(Number(Http.getResponseHeader('X-Book-Count'))));
                 var count = (Http.responseText.match(/class="book-box"/g) || []).length;
                 $('#main-book-view').append(Http.responseText);
                 if (count < SUBSET_SIZE) {
@@ -150,107 +183,61 @@
                     return;
                 }
                 // the end still near (a large screen, a short list): the next one
-                if (!searching() && nearEnd())
+                if (nearEnd())
                     appendBooklistSubset();
             }
         }
 
-        $(function () {
-            // Initial subset #0 display to populate when arriving on page
-            appendBooklistSubset();
-            new IntersectionObserver(function (entries) {
-                if (entries[0].isIntersecting && (scrolledSinceSearch || !searching()))
-                    appendBooklistSubset();
-            }, { rootMargin: "0px 0px " + NEAR_END + "px 0px" })
-                .observe(document.getElementById('book-view-end'));
-            $(window).on("wheel touchmove keydown", function (event) {
-                // the keys which scroll down, out of a text field
-                if (event.type === "keydown" && (["PageDown", "ArrowDown", "End", " "].indexOf(event.key) < 0
-                        || $(event.target).is("input, textarea, select")))
-                    return;
-                if (scrolledSinceSearch)
-                    return;
-                scrolledSinceSearch = true;
-                // (the end already near: no change seen by the observer)
-                if (searching() && nearEnd())
-                    appendBooklistSubset();
-            });
-        });
-
-        // Fill the main-book-view with first subset of booklist, as on page arrival.
-        function resetViewToFirstSubset() {
+        // Show the list from its first subset, with the sort and the
+        // filters of the widgets (as on page arrival)
+        function showList() {
             if (request) {
                 var cancelled = request;
                 request = null;
                 cancelled.abort();
             }
             document.getElementById('main-book-view').innerHTML = "";
-            document.getElementById('info-text').innerHTML = "";
+            params = listParams();
             nextSubset = 0;
             exhausted = false;
             appendBooklistSubset();
         }
 
-        // Search bar
-        var keyTimer;
+        $(function () {
+            // (the widgets may be restored by the browser, e.g. back to the page)
+            showList();
+            new IntersectionObserver(function (entries) {
+                if (entries[0].isIntersecting)
+                    appendBooklistSubset();
+            }, { rootMargin: "0px 0px " + NEAR_END + "px 0px" })
+                .observe(document.getElementById('book-view-end'));
+        });
+
         $(function() {
-            $('#input-search-pattern').each(function() {
-                var elem = $(this);
-
-                // Save current value of element
-                elem.data('oldVal', elem.val());
-
-                // Look for changes in the value
-                elem.bind("propertychange change click keyup input paste", function(event){
-                    // If value has changed...
-                    if (elem.data('oldVal') != elem.val()) {
-                        // Updated stored value
-                        elem.data('oldVal', elem.val());
-
-                        // Do action
-                        console.log(elem.val());
-
-                        var pinnedBookFilter = $('#search-pinned-book').is(':checked');
-                        if (elem.val() == "" && !pinnedBookFilter) {
-                            resetViewToFirstSubset();
-                        } else {
-                            // inspired by https://grafikart.fr/tutoriels/debounce-throttle-642
-                            clearTimeout(keyTimer);
-                            keyTimer = setTimeout(function() {
-                                // console.log(">"+elem.val());
-                                booklistSearch(elem.val(), pinnedBookFilter);
-                            }, 150);
-                        }
-                    }
-                });
+            // Search bar: the list again once typing pauses
+            var keyTimer;
+            var search = $('#input-search-pattern');
+            search.data('oldVal', search.val());
+            search.on("propertychange change click keyup input paste", function(event) {
+                if (search.data('oldVal') == search.val())
+                    return;
+                search.data('oldVal', search.val());
+                // inspired by https://grafikart.fr/tutoriels/debounce-throttle-642
+                clearTimeout(keyTimer);
+                keyTimer = setTimeout(showList, 150);
             });
-            // Checkbox toggling event activated whether research should applies on bookmarked/pinned book only
-            $('#search-pinned-book').on("change", function(event) {
-                var pinnedBookFilter = $('#search-pinned-book').is(':checked');
-                var searchPattern = $('#input-search-pattern').val();
-                if (!pinnedBookFilter && searchPattern == "") {
-                    resetViewToFirstSubset();
-                }
-                else
-                    booklistSearch(searchPattern, pinnedBookFilter);
-            });
-            // The two selectors of the book list, one at a time: the recent
-            // additions first, or only the books read by the user, the
-            // longest read first (the search and the pinned books filter
-            // then look among them)
-            function selectorChanged(checkbox, other) {
-                if (checkbox.checked)
-                    $(other).prop('checked', false);
-                if (searching())
-                    booklistSearch($('#input-search-pattern').val(), $('#search-pinned-book').is(':checked'));
-                else
-                    resetViewToFirstSubset();
-            }
+            // Filter: the pinned books only
+            $('#search-pinned-book').on("change", showList);
+            // Sorts, one at a time
             $('#display-sorted').on("change", function(event) {
-                selectorChanged(this, '#display-read');
+                if (this.checked)
+                    $('#display-read').prop('checked', false);
+                showList();
             });
             $('#display-read').on("change", function(event) {
-                selectorChanged(this, '#display-sorted');
+                if (this.checked)
+                    $('#display-sorted').prop('checked', false);
+                showList();
             });
             // Typing anywhere in the page goes to the search bar, without
             // clicking it first: focusing it during keydown makes the browser
@@ -280,26 +267,6 @@
                 search.setSelectionRange(search.value.length, search.value.length);
             });
         });
-        function booklistSearch(pattern, pinned) {
-            const Http = new XMLHttpRequest();
-            url='/browser_search?pat=' + encodeURIComponent(pattern);
-            if (pinned)
-                url = url + '&pinned=true'; // optional parameter
-            if ($('#display-read').is(':checked'))
-                url = url + '&read=true'; // optional parameter
-            Http.open("GET", url);
-            Http.send();
-
-            Http.onreadystatechange = (e) => {
-                if (Http.readyState == Http.DONE) {
-                    var jsonResponse = JSON.parse(Http.responseText);
-                    scrolledSinceSearch = false;
-                    document.getElementById('main-book-view').innerHTML = jsonResponse["body"];
-                    document.getElementById('info-text').innerHTML = jsonResponse["info-text"];
-                }
-            }
-        }
-
         // Note: this handler address a dynamically loaded content. This requires event delegation to work as expected.
         //  https://stackoverflow.com/questions/16598213/how-to-bind-events-on-ajax-loaded-content
         $(document).on("click", '.pinbook-action-icon', function(event) {
@@ -341,20 +308,23 @@
                 <div><a href="{{ url_for('.logout') }}">Logout</a> |
                     <a href="{{ url_for('timeline.timeline_page') }}">Mes lectures</a> |
                     La librairie contient <a id="book-count" href="{{ url_for('admin.book_list') }}">{{ nbBooklist }} livres</a>
-                    <input type="checkbox" id="display-sorted">ajouts récents</input>
-                    <input type="checkbox" id="display-read"
-                           title="Les livres que vous avez lus, du plus longtemps lu au moins lu">les plus lus</input>
+                    <label title="Trier les livres : les derniers ajoutés d'abord"><input
+                        type="checkbox" id="display-sorted">ajouts récents</label>
+                    <label title="Trier les livres : ceux que vous avez lus d'abord, du plus longtemps lu au moins lu, puis les autres"><input
+                        type="checkbox" id="display-read">les plus lus</label>
                     |
                 </div>
                 <div id="info-filtres">Filtre sur les livres
-                    <input type="checkbox" id="search-pinned-book">épinglés</input>
+                    <label title="N'afficher que les livres que vous avez épinglés"><input
+                        type="checkbox" id="search-pinned-book">épinglés</label>
                 </div>
                 <div id="info-text"></div>
             </div>
         </div>
 
         <div class="searchbar">
-            <input id="input-search-pattern" type="text" title="Patron de recherche textuelle"/>
+            <input id="input-search-pattern" type="text"
+                   title="N'afficher que les livres dont le nom correspond au texte saisi (tolère les fautes de frappe) ; sans tri, les plus pertinents d'abord"/>
         </div>
 
         <div class="book-view" id="main-book-view">
@@ -565,15 +535,12 @@
                 request.send(data);
             }
 
-            // the books added: in the list (unless a search is shown), and
+            // the books added: in the list (with its sort and filters), and
             // the new number of books put forward for a second
             function done(added) {
                 // (an EPUB file, a copy of a known book: not a new book)
                 if (!added.some(function (r) { return r.sha1; })) return;
-                if (!document.getElementById("input-search-pattern").value
-                        && !document.getElementById("search-pinned-book").checked) {
-                    resetViewToFirstSubset();
-                }
+                showList();
                 var count = document.getElementById("book-count");
                 count.textContent = added[added.length - 1].books + " livres";
                 count.classList.add("changed");
