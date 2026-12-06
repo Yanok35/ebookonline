@@ -185,11 +185,10 @@ def test_library_asks_the_next_subset_near_the_end(client):
     html = client.get("/browser_lazy").text
     assert '<div id="book-view-end"></div>' in html
     assert "new IntersectionObserver(" in html and "$(window).scroll(" not in html
-    # below the results of a search, the next subsets of the library too,
-    # when the reader scrolls down: the search does not start them again
-    search = html[html.index("function booklistSearch("):]
-    search = search[:search.index("\n        }\n")]
-    assert "nextSubset" not in search and "scrolledSinceSearch = false;" in search
+    # a change of the sort or of the filters: the list from its first subset
+    show = html[html.index("function showList("):]
+    show = show[:show.index("\n        }\n")]
+    assert "nextSubset = 0;" in show and "params = listParams();" in show
 
 
 
