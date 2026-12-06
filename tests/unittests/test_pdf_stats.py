@@ -47,6 +47,67 @@ def book_with_images(path, pages=3, shared=False):
     return path
 
 
+def book_with_copies(path, copies=4, pages=3):
+    """
+    Page 1 draws copies of an image of noise, each one in its own object
+    (with its own soft mask: copies too); the other pages a text
+    """
+    doc = pymupdf.open()
+    for n in range(pages):
+        doc.new_page(width=200, height=300).insert_text((20, 40), f"Page {n + 1}")
+    page = doc[0]
+    pix = pymupdf.Pixmap(pymupdf.Pixmap(image_png(7, size=96)), 1)       # with alpha: a soft mask
+    image = page.insert_image(pymupdf.Rect(20, 60, 70, 100), pixmap=pix)
+
+    def copy(xref, **keys):
+        """ a new object: the same stream (as in the file), the same dictionary """
+        new = doc.get_new_xref()
+        doc.update_object(new, "<<>>")
+        doc.update_stream(new, doc.xref_stream_raw(xref), compress=0)
+        # (after the stream, which changes the dictionary)
+        doc.update_object(new, doc.xref_object(xref))
+        for key, value in keys.items():
+            doc.xref_set_key(new, key, value)
+        return new
+
+    mask = int(doc.xref_get_key(image, "SMask")[1].split()[0])
+    content = page.get_contents()[0]
+    # (the dictionary of the XObjects of the page, through its indirect objects)
+    holder, prefix = page.xref, ""
+    for key in ("Resources", "XObject"):
+        kind, value = doc.xref_get_key(holder, prefix + key)
+        if kind == "xref":
+            holder, prefix = int(value.split()[0]), ""
+        else:
+            prefix += key + "/"
+    for n in range(1, copies):
+        twin = copy(image, SMask=f"{copy(mask)} 0 R")
+        doc.xref_set_key(holder, f"{prefix}Copy{n}", f"{twin} 0 R")
+        drawn = f"\nq 50 0 0 40 20 {200 - 50 * n} cm /Copy{n} Do Q\n".encode()
+        doc.update_stream(content, doc.xref_stream(content) + drawn)
+    doc.save(path)
+    return path
+
+
+def test_copies_of_images(tmp_path):
+    from srcs.pdf import duplicates
+
+    path = book_with_copies(tmp_path / "a.pdf")
+    with pymupdf.open(path) as doc:
+        images = sorted({img[0] for img in doc[0].get_images(full=True)})
+        masks = sorted({img[1] for img in doc[0].get_images(full=True)})
+        assert len(images) == 4 and all(masks)
+        found = duplicates.copies(doc)
+        # the copies of the image, and of its soft mask
+        assert found == {**{x: images[0] for x in images[1:]}, **{x: masks[0] for x in masks[1:]}}
+    stats = pdfstats.measure(path)
+    assert stats["images"]["copies"] == 6
+    res = stats["resources"]
+    assert res["max_page"] == 1 and res["max_unique"] < res["max"] / 3
+    # a distinct image: no copy
+    assert duplicates.copies(pymupdf.open(book_with_images(tmp_path / "b.pdf"))) == {}
+
+
 def test_measure(tmp_path):
     stats = pdfstats.measure(book_with_images(tmp_path / "a.pdf"))
     assert stats["file"]["pages"] == 3 and stats["file"]["size"] == (tmp_path / "a.pdf").stat().st_size
@@ -94,7 +155,10 @@ def test_measure_not_a_pdf(tmp_path):
     ({"images": {"max_pixels": 30_000_000}}, "Image très grande : 30 mégapixels"),
     ({"fonts": {"type3": 3}}, "3 police(s) Type 3"),
     ({"content": {"max": 2 * pdfstats.MB, "max_page": 7}}, "Page complexe : le contenu de la page 7"),
-    ({"resources": {"max": 12 * pdfstats.MB, "max_page": 4, "max_images": 3}}, "Page lourde : la page 4"),
+    ({"resources": {"max": 12 * pdfstats.MB, "max_page": 4, "max_images": 3, "max_unique": 12 * pdfstats.MB}},
+     "Page lourde : la page 4"),
+    ({"resources": {"max": 20 * pdfstats.MB, "max_page": 2, "max_images": 7, "max_unique": 5 * pdfstats.MB}},
+     "Images en double : la page 2 charge 20.0 Mo avant son affichage, 5.0 Mo sans les copies"),
 ])
 def test_warnings(tmp_path, change, expected):
     stats = pdfstats.measure(make_pdf(tmp_path / "a.pdf"))
@@ -205,6 +269,23 @@ def test_show(app, book):
 
 # --- optimization from the book page
 
+@pytest.mark.parametrize("resources, expected", [
+    # many images shared by the pages
+    ({"max": 12 * pdfstats.MB, "max_unique": 12 * pdfstats.MB, "max_images": 300}, True),
+    # a page heavy of its own distinct images: nothing to gain (an image is
+    # not lightened by the optimization)
+    ({"max": 20 * pdfstats.MB, "max_unique": 20 * pdfstats.MB, "max_images": 7}, False),
+    ({"max": 5 * pdfstats.MB, "max_unique": 5 * pdfstats.MB, "max_images": 300}, False),
+    # 4 copies of an image of 5 MB
+    ({"max": 20 * pdfstats.MB, "max_unique": 5 * pdfstats.MB, "max_images": 4}, True),
+    # (copies, but not most of the page)
+    ({"max": 20 * pdfstats.MB, "max_unique": 15 * pdfstats.MB, "max_images": 4}, False),
+])
+def test_optimizable(resources, expected):
+    assert pdfstats.optimizable({"resources": resources}) is expected
+    assert not pdfstats.optimizable({"error": "can not read"}) and not pdfstats.optimizable(None)
+
+
 def test_optimize_from_the_book_page(app, client, monkeypatch):
     import re
 
@@ -221,6 +302,8 @@ def test_optimize_from_the_book_page(app, client, monkeypatch):
     # then declares a quarter of the resources)
     heaviest = pdfstats.measure(root / "Shared.pdf")["resources"]["max"]
     monkeypatch.setattr(pdfstats, "SHARED_RESOURCES_BYTES", heaviest // 2)
+    # (every page declares the 4 images)
+    monkeypatch.setattr(pdfstats, "SHARED_RESOURCES_IMAGES", 3)
     fragment = client.get(f"/bookadmin/{old_sha1}/pdfstats").text
     assert 'value="Optimiser le PDF"' in fragment
     csrf = re.search(r'name="optimize-csrf_token" type="hidden" value="([^"]+)"', fragment).group(1)

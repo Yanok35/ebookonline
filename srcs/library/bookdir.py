@@ -34,6 +34,7 @@ from srcs.library import bookdb
 from srcs.library.book import Book, PdfFile
 from srcs.library.fileops import IGNORE_MARKER, BookFileError
 from srcs.library.search import fuzzy_search
+from srcs.library.transform import is_tmp_file, remove_tmpfile
 from srcs.pdf.thumbnails import Cache
 
 log = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ class BookDir:
         with self.lock:
             books = list(self.booklist)
             duplicates = list(self.duplicates)
-        return self._list_pdf_files(self.dirpath, books, duplicates)[0]
+        return self._list_pdf_files(books, duplicates)[0]
 
     def rescan(self):
         """
@@ -275,7 +276,7 @@ class BookDir:
 
         # 1. List the PDF files of the directory, with their sha1. Only new
         #    or modified files are hashed.
-        files, hashed = self._list_pdf_files(book_dir, books, known_duplicates)
+        files, hashed = self._list_pdf_files(books, known_duplicates)
         changed |= hashed
 
         # 2. Group the files by content (sha1). The first file of a group is
@@ -361,13 +362,15 @@ class BookDir:
 
         return changed
 
-    @staticmethod
-    def _list_pdf_files(book_dir, books, duplicates):
+    def _list_pdf_files(self, books, duplicates):
         """
-        ([PdfFile], hashed): the PDF files of book_dir, and whether some
-        files were hashed. The sha1 of a file which has the path and mtime of
-        a known book or duplicate is not computed again.
+        ([PdfFile], hashed): the PDF files of the book directory, and
+        whether some files were hashed. The sha1 of a file which has the
+        path and mtime of a known book or duplicate is not computed again.
+        The temporary files of the transformations left behind are removed,
+        unless read-only (see transform.remove_tmpfile()).
         """
+        book_dir = self.dirpath
         files = []
         hashed = False
         # path -> known book (first), or duplicate
@@ -393,6 +396,9 @@ class BookDir:
 
             for name in filenames:
                 abspath = os.path.join(dir, name)
+                if is_tmp_file(name):
+                    remove_tmpfile(abspath, self.read_only)
+                    continue
                 if not abspath.lower().endswith("pdf"):
                     continue
                 try:

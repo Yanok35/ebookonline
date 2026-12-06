@@ -159,7 +159,7 @@ it chooses the user and the command of the service.
 
 ```bash
 gunicorn -w 1 --threads 4 -b 127.0.0.1:5000 \
-    --no-control-socket \
+    --timeout 120 --no-control-socket \
     --logger-class srcs.gunicorn_logger.GunicornLogger \
     'ebookonline:create_app()'
 ```
@@ -171,6 +171,18 @@ book.db; `--threads 4`: up to 4 requests served at once by this process.
 the server. The application trusts the `X-Forwarded-For` header of the proxy
 (`BEHIND_REVERSE_PROXY`): a client reaching gunicorn directly could choose
 the address which is logged, thus banned by fail2ban.
+
+`--timeout 120`: the worker is killed (`WORKER TIMEOUT`, then `SIGKILL!
+Perhaps out of memory?`, whatever the memory) when its main thread does not
+answer gunicorn for this long. Not a limit of the time of a request: a
+thread busy in a long call of PyMuPDF (the save of a large book: tens of
+seconds) keeps the GIL, and the main thread waits. The transformations of
+the books run in a process of their own for this reason (at most 5 minutes,
+see `srcs/library/transform.py`); the 120 s are a margin for the other
+requests. The worker killed, the requests in progress fail, and the reverse
+proxy answers `502 Proxy Error`. The timeout of the proxy
+(Apache: `ProxyTimeout`, `Timeout` by default, 60 s) must let the longest
+operations end.
 
 `--no-control-socket`: no control socket for the `gunicornc` tool (gunicorn
 25.1 and newer), which is not used. By default, gunicorn creates it in

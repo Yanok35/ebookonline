@@ -442,6 +442,16 @@ def test_transform_keeping_first_page_and_text(library, book):
     assert library.cache.requests == []
 
 
+def test_transform_logged_when_started(library, book, caplog):
+    """ (a worker killed during a long transformation: its book in the logs) """
+    import logging
+
+    caplog.set_level(logging.INFO, logger="srcs.library.transform")
+    with pytest.raises(BookFileError):
+        transform(library, book.sha1, CoverPage(b"not an image"))
+    assert f"Book transformation (cover page) started: 'Science/a.pdf' {book.sha1}, 1 pages" in caplog.text
+
+
 def test_transform_refused(library, book, tmp_bookdir):
     root = Path(library.dirpath)
     with pytest.raises(BookFileError, match="not a JPEG or PNG image"):
@@ -467,18 +477,70 @@ def test_transform_refused(library, book, tmp_bookdir):
         transform(reopened, book.sha1, CoverPage(cover_image()))
 
 
+class Broken(Transformation):
+    """ Another page: the check fails (at module level: sent to the process of the transformation) """
+    name = "broken"
+
+    def apply(self, src, dst):
+        import pymupdf
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=210, height=297)
+        page.insert_text((20, 40), "Another text")
+        doc.save(dst)
+
+
+class Slow(Transformation):
+    """ A transformation which does not end """
+    name = "slow"
+
+    def apply(self, src, dst):
+        import time
+
+        time.sleep(60)
+
+
+class Crashing(Transformation):
+    """ Its process killed (e.g. out of memory) """
+    name = "crashing"
+
+    def apply(self, src, dst):
+        import os
+        import signal
+
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+class Gaining(Transformation):
+    """ Its results, set in its process, back in the transformation given """
+    name = "gaining"
+
+    def apply(self, src, dst):
+        import shutil
+
+        # (the same pages, a new sha1)
+        shutil.copyfile(src, dst)
+        with open(dst, "ab") as f:
+            f.write(b"\n%gained\n")
+
+    def check(self, src, dst):
+        super().check(src, dst)
+        self.gain = (2, 1)
+
+
+class GilHolding(Gaining):
+    """ A long call keeping the GIL (as the save of PyMuPDF), about 1 s """
+    name = "gil holding"
+
+    def apply(self, src, dst):
+        import re
+
+        # (backtracking in the regular expression engine, which keeps the GIL)
+        re.match(r"(a+)+$", "a" * 25 + "b")
+        super().apply(src, dst)
+
+
 def test_transform_check_failed(library, book):
-    class Broken(Transformation):
-        name = "broken"
-
-        def apply(self, src, dst):
-            import pymupdf
-
-            doc = pymupdf.open()
-            page = doc.new_page(width=210, height=297)
-            page.insert_text((20, 40), "Another text")
-            doc.save(dst)
-
     root = Path(library.dirpath)
     original = (root / "Science" / "a.pdf").read_bytes()
     with pytest.raises(BookFileError, match="broken: the text of page 1 changed"):
@@ -497,6 +559,76 @@ def test_scan_compares_the_size(library, book, mocker):
     os.utime(path, (mtime, mtime))
     library.rescan()
     assert book.sha1 == srcs.common.files.sha1_file(path)
+
+
+# --- the transformation in a process of its own
+
+def test_transform_in_a_process(library, book):
+    transformation = Gaining()
+    result = transform(library, book.sha1, transformation)
+    assert transformation.gain == (2, 1) and result.new_sha1 != result.old_sha1
+
+
+@pytest.mark.parametrize("transformation, error", [
+    (Slow(), "slow: not ended after 1 s"),
+    (Crashing(), r"crashing: the process ended without result \(exit code -9\)"),
+])
+def test_transform_process_failed(library, book, monkeypatch, transformation, error):
+    import srcs.library.transform as transform_module
+
+    monkeypatch.setattr(transform_module, "TRANSFORM_TIMEOUT", 1)
+    root = Path(library.dirpath)
+    original = (root / "Science" / "a.pdf").read_bytes()
+    with pytest.raises(BookFileError, match=error):
+        transform(library, book.sha1, transformation)
+    # the book unchanged, no temporary file left
+    assert (root / "Science" / "a.pdf").read_bytes() == original
+    assert sorted(p.name for p in (root / "Science").iterdir()) == ["a.pdf"]
+    assert not (root / "Trash").exists()
+
+
+def test_transform_keeps_the_threads_free(library, book):
+    """ the other threads run during a transformation (PyMuPDF keeps the GIL) """
+    import threading
+    import time
+
+    ticks = []
+    done = threading.Event()
+
+    def tick():
+        while not done.is_set():
+            ticks.append(time.monotonic())
+            time.sleep(0.01)
+
+    thread = threading.Thread(target=tick)
+    thread.start()
+    try:
+        transform(library, book.sha1, GilHolding())
+    finally:
+        done.set()
+        thread.join()
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) < 0.5
+
+
+@pytest.mark.parametrize("age, read_only, removed", [
+    (0, False, True),           # left behind
+    (3600, False, False),       # a transformation in progress
+    (0, True, False),           # read-only: nothing changed
+])
+def test_temporary_file_left_behind(library, book, monkeypatch, age, read_only, removed):
+    """ (the process of a transformation killed: its file removed by the scan) """
+    import srcs.library.transform as transform_module
+
+    monkeypatch.setattr(transform_module, "ORPHAN_AGE", age)
+    tmp = Path(library.dirpath) / "Science" / ".ebookonline-transform-x1y2.tmp"
+    tmp.write_bytes(b"%PDF-1.7 half written")
+    other = Path(library.dirpath) / "Science" / ".ebookonline-other.tmp"
+    other.write_bytes(b"not a transformation")
+    library.read_only = read_only
+    library.rescan()
+    assert tmp.exists() is not removed
+    assert other.exists()
+    assert book.filename in [b.filename for b in library.get_booklist()]
 
 
 # --- optimization: resources per page
@@ -537,6 +669,31 @@ def test_optimize(library):
     # nothing more to gain
     with pytest.raises(BookFileError, match="nothing to gain"):
         transform(library, book.sha1, ResourcesPerPage())
+
+
+def test_optimize_copies_of_images(library):
+    """ the copies of an image replaced by one: the same rendering, a lighter page """
+    import pymupdf
+    from srcs.pdf import stats as pdfstats
+    from srcs.pdf.transformations import ResourcesPerPage, same_rendering
+    from tests.unittests.test_pdf_stats import book_with_copies
+
+    root = Path(library.dirpath)
+    book_with_copies(root / "Copies.pdf")
+    library.rescan()
+    book = library.find_book_by_filename("Copies.pdf")
+    transformation = ResourcesPerPage()
+    transform(library, book.sha1, transformation)
+
+    stats = pdfstats.measure(root / "Copies.pdf")
+    assert stats["images"]["copies"] == 0
+    with pymupdf.open(root / "Copies.pdf") as doc:
+        # the same image drawn 4 times
+        assert len(doc[0].get_images(full=True)) == 4 and len({i[0] for i in doc[0].get_images(full=True)}) == 1
+        with pymupdf.open(root / "Trash" / "Copies (original).pdf") as old:
+            assert all(same_rendering(old, doc, n) for n in range(doc.page_count))
+    before, after = transformation.gain
+    assert after < before / 3
 
 
 def test_optimize_refused(library, book):
