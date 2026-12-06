@@ -477,18 +477,70 @@ def test_transform_refused(library, book, tmp_bookdir):
         transform(reopened, book.sha1, CoverPage(cover_image()))
 
 
+class Broken(Transformation):
+    """ Another page: the check fails (at module level: sent to the process of the transformation) """
+    name = "broken"
+
+    def apply(self, src, dst):
+        import pymupdf
+
+        doc = pymupdf.open()
+        page = doc.new_page(width=210, height=297)
+        page.insert_text((20, 40), "Another text")
+        doc.save(dst)
+
+
+class Slow(Transformation):
+    """ A transformation which does not end """
+    name = "slow"
+
+    def apply(self, src, dst):
+        import time
+
+        time.sleep(60)
+
+
+class Crashing(Transformation):
+    """ Its process killed (e.g. out of memory) """
+    name = "crashing"
+
+    def apply(self, src, dst):
+        import os
+        import signal
+
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+class Gaining(Transformation):
+    """ Its results, set in its process, back in the transformation given """
+    name = "gaining"
+
+    def apply(self, src, dst):
+        import shutil
+
+        # (the same pages, a new sha1)
+        shutil.copyfile(src, dst)
+        with open(dst, "ab") as f:
+            f.write(b"\n%gained\n")
+
+    def check(self, src, dst):
+        super().check(src, dst)
+        self.gain = (2, 1)
+
+
+class GilHolding(Gaining):
+    """ A long call keeping the GIL (as the save of PyMuPDF), about 1 s """
+    name = "gil holding"
+
+    def apply(self, src, dst):
+        import re
+
+        # (backtracking in the regular expression engine, which keeps the GIL)
+        re.match(r"(a+)+$", "a" * 25 + "b")
+        super().apply(src, dst)
+
+
 def test_transform_check_failed(library, book):
-    class Broken(Transformation):
-        name = "broken"
-
-        def apply(self, src, dst):
-            import pymupdf
-
-            doc = pymupdf.open()
-            page = doc.new_page(width=210, height=297)
-            page.insert_text((20, 40), "Another text")
-            doc.save(dst)
-
     root = Path(library.dirpath)
     original = (root / "Science" / "a.pdf").read_bytes()
     with pytest.raises(BookFileError, match="broken: the text of page 1 changed"):
@@ -507,6 +559,55 @@ def test_scan_compares_the_size(library, book, mocker):
     os.utime(path, (mtime, mtime))
     library.rescan()
     assert book.sha1 == srcs.common.files.sha1_file(path)
+
+
+# --- the transformation in a process of its own
+
+def test_transform_in_a_process(library, book):
+    transformation = Gaining()
+    result = transform(library, book.sha1, transformation)
+    assert transformation.gain == (2, 1) and result.new_sha1 != result.old_sha1
+
+
+@pytest.mark.parametrize("transformation, error", [
+    (Slow(), "slow: not ended after 1 s"),
+    (Crashing(), r"crashing: the process ended without result \(exit code -9\)"),
+])
+def test_transform_process_failed(library, book, monkeypatch, transformation, error):
+    import srcs.library.transform as transform_module
+
+    monkeypatch.setattr(transform_module, "TRANSFORM_TIMEOUT", 1)
+    root = Path(library.dirpath)
+    original = (root / "Science" / "a.pdf").read_bytes()
+    with pytest.raises(BookFileError, match=error):
+        transform(library, book.sha1, transformation)
+    # the book unchanged, no temporary file left
+    assert (root / "Science" / "a.pdf").read_bytes() == original
+    assert sorted(p.name for p in (root / "Science").iterdir()) == ["a.pdf"]
+    assert not (root / "Trash").exists()
+
+
+def test_transform_keeps_the_threads_free(library, book):
+    """ the other threads run during a transformation (PyMuPDF keeps the GIL) """
+    import threading
+    import time
+
+    ticks = []
+    done = threading.Event()
+
+    def tick():
+        while not done.is_set():
+            ticks.append(time.monotonic())
+            time.sleep(0.01)
+
+    thread = threading.Thread(target=tick)
+    thread.start()
+    try:
+        transform(library, book.sha1, GilHolding())
+    finally:
+        done.set()
+        thread.join()
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) < 0.5
 
 
 # --- optimization: resources per page

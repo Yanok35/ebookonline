@@ -176,9 +176,11 @@ the address which is logged, thus banned by fail2ban.
 Perhaps out of memory?`, whatever the memory) when its main thread does not
 answer gunicorn for this long. Not a limit of the time of a request: a
 thread busy in a long call of PyMuPDF (the save of a large book: tens of
-seconds) keeps the GIL, and the main thread waits: the 30 s by default are
-too short for it. The worker killed, the requests in progress fail, and
-the reverse proxy answers `502 Proxy Error`. The timeout of the proxy
+seconds) keeps the GIL, and the main thread waits. The transformations of
+the books run in a process of their own for this reason (at most 5 minutes,
+see `srcs/library/transform.py`); the 120 s are a margin for the other
+requests. The worker killed, the requests in progress fail, and the reverse
+proxy answers `502 Proxy Error`. The timeout of the proxy
 (Apache: `ProxyTimeout`, `Timeout` by default, 60 s) must let the longest
 operations end.
 

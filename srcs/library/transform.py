@@ -24,6 +24,7 @@ be restored. Functions of a BookDir.
 """
 
 import logging
+import multiprocessing
 import os
 import posixpath
 import re
@@ -51,6 +52,69 @@ Transformed = namedtuple("Transformed", "filename old_sha1 new_sha1 trashed page
 ORIGINAL_SUFFIX = " (original)"
 TRANSFORMED_SUFFIX = " (transformed)"
 
+# The transformed file is written next to the original (same file system),
+# under a name ignored by the scan and the watcher (hidden, not a PDF)
+TMP_PREFIX = ".ebookonline-transform-"
+TMP_SUFFIX = ".tmp"
+
+# The longest time of a transformation (its apply() and check(), in a
+# process of their own), in seconds
+TRANSFORM_TIMEOUT = 300
+
+
+def _apply_and_check(conn, transformation, src, dst):
+    """ In the process of the transformation: its result sent by conn """
+    try:
+        transformation.apply(src, dst)
+        transformation.check(src, dst)
+        # (the transformation itself: its results, e.g. ResourcesPerPage.gain)
+        conn.send(("done", transformation))
+    except BookFileError as e:
+        conn.send(("refused", e))
+    except BaseException as e:
+        conn.send(("refused", BookFileError(f"{transformation.name}: {type(e).__name__}: {e}")))
+    finally:
+        conn.close()
+
+
+def _apply_and_check_isolated(transformation, src, dst, timeout=None):
+    """
+    transformation.apply() and check() in a process of their own: PyMuPDF
+    keeps the GIL for the whole of a call, tens of seconds for the save of
+    a large book; in a thread of the server, the other threads would wait
+    (the requests of the other users, and the main thread, which tells
+    gunicorn the worker is alive: killed after --timeout). The results of
+    the transformation are copied into it. Raises BookFileError: refused,
+    or the process too long (killed after timeout, TRANSFORM_TIMEOUT by
+    default) or ended without result (e.g. killed out of memory).
+    """
+    timeout = TRANSFORM_TIMEOUT if timeout is None else timeout
+    # (not fork: the process of the server has threads)
+    context = multiprocessing.get_context("forkserver")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_apply_and_check, args=(sender, transformation, src, dst),
+                              name=f"ebookonline transform ({transformation.name})", daemon=True)
+    process.start()
+    sender.close()
+    try:
+        if not receiver.poll(timeout):
+            raise BookFileError(f"{transformation.name}: not ended after {timeout} s")
+        try:
+            status, result = receiver.recv()
+        except EOFError:
+            process.join(5)
+            raise BookFileError(f"{transformation.name}: the process ended without result "
+                                f"(exit code {process.exitcode})") from None
+    finally:
+        receiver.close()
+        if process.is_alive():
+            process.kill()
+        process.join()
+    if status != "done":
+        raise result
+    transformation.__dict__.update(result.__dict__)
+
+
 def transform(bookdir, sha1, transformation):
     """
     Transform the PDF file of a book in place (srcs/pdf/transformations.py):
@@ -72,14 +136,11 @@ def transform(bookdir, sha1, transformation):
         log.info("Book transformation (%s) started: '%s' %s, %d pages, %.1f MB",
                  transformation.name, book.filename, sha1, pages, os.path.getsize(src) / 1e6)
 
-        # Written next to it (same file system), under a name ignored by
-        # the scan and the watcher (hidden, not a PDF)
-        fd, tmpname = tempfile.mkstemp(prefix=".ebookonline-transform-", suffix=".tmp",
+        fd, tmpname = tempfile.mkstemp(prefix=TMP_PREFIX, suffix=TMP_SUFFIX,
                                        dir=os.path.dirname(src))
         os.close(fd)
         try:
-            transformation.apply(src, tmpname)
-            transformation.check(src, tmpname)
+            _apply_and_check_isolated(transformation, src, tmpname)
             new_sha1 = sha1_file(tmpname)
             if bookdir.find_book_by_sha1(new_sha1) is not None:
                 raise BookFileError(f"the transformed file is a known book: {new_sha1}")
