@@ -442,6 +442,16 @@ def test_transform_keeping_first_page_and_text(library, book):
     assert library.cache.requests == []
 
 
+def test_transform_logged_when_started(library, book, caplog):
+    """ (a worker killed during a long transformation: its book in the logs) """
+    import logging
+
+    caplog.set_level(logging.INFO, logger="srcs.library.transform")
+    with pytest.raises(BookFileError):
+        transform(library, book.sha1, CoverPage(b"not an image"))
+    assert f"Book transformation (cover page) started: 'Science/a.pdf' {book.sha1}, 1 pages" in caplog.text
+
+
 def test_transform_refused(library, book, tmp_bookdir):
     root = Path(library.dirpath)
     with pytest.raises(BookFileError, match="not a JPEG or PNG image"):

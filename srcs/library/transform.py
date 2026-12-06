@@ -68,6 +68,9 @@ def transform(bookdir, sha1, transformation):
             raise BookFileError(f"the book has copies in the library (duplicates): {book.filename}")
         src = os.path.join(bookdir.dirpath, book.filename)
         pages = _page_count(src)
+        # (logged before: a long operation, or one which does not end)
+        log.info("Book transformation (%s) started: '%s' %s, %d pages, %.1f MB",
+                 transformation.name, book.filename, sha1, pages, os.path.getsize(src) / 1e6)
 
         # Written next to it (same file system), under a name ignored by
         # the scan and the watcher (hidden, not a PDF)
@@ -138,6 +141,7 @@ def restore_original(bookdir, sha1):
             raise BookFileError(f"the book has copies in the library (duplicates): {book.filename}")
         path = os.path.join(bookdir.dirpath, book.filename)
         src = bookfileops.check_inside(bookdir.dirpath, original)
+        log.info("Restore of the original started: '%s' %s, from '%s'", book.filename, sha1, original)
         old_sha1 = sha1_file(src)
         if bookdir.find_book_by_sha1(old_sha1) is not None:
             raise BookFileError(f"the original is a known book: {old_sha1}")
