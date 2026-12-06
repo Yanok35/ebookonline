@@ -103,7 +103,9 @@
          * pinned books, the search pattern), in this order; without a sort,
          * the books matching the pattern come the most relevant first. A
          * change of these widgets shows the list again, from its first
-         * subset.
+         * subset: it replaces the list shown once received (never an empty
+         * list on the screen), and the books already shown keep their box
+         * (their image, not loaded and drawn again).
          */
         var SUBSET_SIZE = {{ subset_size }};
         // asked this much before the end of the list (px)
@@ -113,6 +115,8 @@
         var exhausted = false;
         // the parameters of the list shown (listParams() when it was asked)
         var params = "";
+        // {sha1: box} of the list being replaced, for its books in the new one
+        var reusable = new Map();
 
         function nearEnd() {
             var end = document.getElementById('book-view-end');
@@ -174,10 +178,14 @@
                     nextSubset = subset;
                     return;
                 }
-                if (subset === 0)
+                var boxes = bookBoxes(Http.responseText);
+                var count = boxes.length;
+                if (subset === 0) {
                     $('#info-text').text(infoText(Number(Http.getResponseHeader('X-Book-Count'))));
-                var count = (Http.responseText.match(/class="book-box"/g) || []).length;
-                $('#main-book-view').append(Http.responseText);
+                    replaceList(boxes);
+                } else {
+                    document.getElementById('main-book-view').append(...boxes);
+                }
                 if (count < SUBSET_SIZE) {
                     exhausted = true;
                     return;
@@ -188,6 +196,25 @@
             }
         }
 
+        // The boxes of the books of a subset (HTML): the box shown for a
+        // book of the list being replaced
+        function bookBoxes(html) {
+            var template = document.createElement('template');
+            template.innerHTML = html;
+            return Array.from(template.content.querySelectorAll('.book-box'), function (box) {
+                var shown = reusable.get(box.dataset.sha1);
+                if (!shown)
+                    return box;
+                reusable.delete(box.dataset.sha1);
+                return shown;
+            });
+        }
+
+        // The list shown replaced by the first subset of the list asked
+        function replaceList(boxes) {
+            document.getElementById('main-book-view').replaceChildren(...boxes);
+        }
+
         // Show the list from its first subset, with the sort and the
         // filters of the widgets (as on page arrival)
         function showList() {
@@ -196,7 +223,10 @@
                 request = null;
                 cancelled.abort();
             }
-            document.getElementById('main-book-view').innerHTML = "";
+            // (the list shown stays until the first subset comes)
+            reusable = new Map();
+            for (const box of document.querySelectorAll('#main-book-view .book-box'))
+                reusable.set(box.dataset.sha1, box);
             params = listParams();
             nextSubset = 0;
             exhausted = false;
