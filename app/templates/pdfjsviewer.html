@@ -1551,6 +1551,8 @@
 
         const pages = [];
         let outlineEntries = [];
+        // l'entrée de la page courante (updateActiveOutline())
+        let activeOutlineEntry = null;
 
         let cachedCanvasCount = 0;
         let usageCounter = 0;
@@ -2514,6 +2516,7 @@
             }
 
             outlineEntries = [];
+            activeOutlineEntry = null;
 
             async function resolveItems(
                 items,
@@ -2724,39 +2727,96 @@
             }
         }
 
+        /*
+         * L'entrée de la page courante : celle de la section qui la
+         * contient, la dernière commencée à cette page ou avant (la plus
+         * profonde à page égale). Surlignée, ses ancêtres dépliés, et
+         * amenée dans la partie visible de l'index quand elle change.
+         */
         function updateActiveOutline(pageNumber) {
             if (!outlineEntries.length) return;
 
-            const candidates =
-                outlineEntries.filter(
-                    entry =>
-                        entry.pageNumber === pageNumber
-                );
-
-            const selected = candidates.length
-                ? candidates[candidates.length - 1]
-                : null;
+            let selected = null;
 
             for (const entry of outlineEntries) {
-                if (!entry.row) continue;
-
-                entry.row.classList.toggle(
-                    "active",
-                    entry === selected
-                );
-
-                if (entry === selected) {
-                    for (const ancestor of entry.ancestors) {
-                        if (ancestor.childrenContainer) {
-                            ancestor.childrenContainer
-                                .classList.remove("collapsed");
-
-                            ancestor.toggleButton.textContent = "▾";
-                        }
-                    }
+                if (
+                    entry.row &&
+                    entry.pageNumber != null &&
+                    entry.pageNumber <= pageNumber &&
+                    (!selected ||
+                        entry.pageNumber >= selected.pageNumber)
+                ) {
+                    selected = entry;
                 }
             }
+
+            if (selected === activeOutlineEntry) return;
+
+            if (activeOutlineEntry) {
+                activeOutlineEntry.row.classList.remove("active");
+            }
+
+            activeOutlineEntry = selected;
+
+            if (!selected) return;
+
+            selected.row.classList.add("active");
+
+            for (const ancestor of selected.ancestors) {
+                if (ancestor.childrenContainer) {
+                    ancestor.childrenContainer
+                        .classList.remove("collapsed");
+
+                    ancestor.toggleButton.textContent = "▾";
+                }
+            }
+
+            revealActiveOutline();
         }
+
+        /*
+         * L'entrée active dans la partie visible de l'index, centrée
+         * si elle en sort (seul l'index défile, pas la page).
+         * Rien si l'index est masqué (sans hauteur) : fait à son
+         * affichage, par le ResizeObserver.
+         */
+        function revealActiveOutline() {
+            if (!activeOutlineEntry) return;
+
+            const view = outlineContainer.clientHeight;
+
+            if (!view) return;
+
+            const row = activeOutlineEntry.row;
+
+            const top =
+                row.getBoundingClientRect().top -
+                outlineContainer.getBoundingClientRect().top +
+                outlineContainer.scrollTop;
+
+            const margin = Math.min(40, view / 4);
+
+            if (
+                top >= outlineContainer.scrollTop + margin &&
+                top + row.offsetHeight <=
+                    outlineContainer.scrollTop + view - margin
+            ) {
+                return;
+            }
+
+            outlineContainer.scrollTo({
+                top: Math.max(
+                    0,
+                    top - (view - row.offsetHeight) / 2
+                ),
+
+                behavior: "auto"
+            });
+        }
+
+        // l'index affiché, ou redimensionné : l'entrée active visible
+        new ResizeObserver(revealActiveOutline)
+            .observe(outlineContainer);
 
         // =========================================
         // GÉOMÉTRIE DES PAGES

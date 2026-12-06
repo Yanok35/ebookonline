@@ -165,6 +165,16 @@ def test_reader_index_over_the_document_on_a_narrow_screen(client, book):
     assert "body.sidebar-overlay.sidebar-open #sidebar" in html
 
 
+def test_reader_index_follows_the_document(client, book):
+    """ the entry of the section of the current page, brought into view in the index """
+    html = client.get(f"/reader/{book.sha1}").text
+    assert "entry.pageNumber <= pageNumber" in html
+    assert "if (selected === activeOutlineEntry) return;" in html
+    assert "outlineContainer.scrollTo({" in html
+    # the index shown again: the entry in view
+    assert "new ResizeObserver(revealActiveOutline)" in html
+
+
 def test_subsets_of_the_library_up_to_the_last_one(app, client, monkeypatch):
     """ the last subset, not full, is given too (5 books, subsets of 2) """
     import app.main as main_module
