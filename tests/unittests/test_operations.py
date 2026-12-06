@@ -610,6 +610,27 @@ def test_transform_keeps_the_threads_free(library, book):
     assert max(b - a for a, b in zip(ticks, ticks[1:])) < 0.5
 
 
+@pytest.mark.parametrize("age, read_only, removed", [
+    (0, False, True),           # left behind
+    (3600, False, False),       # a transformation in progress
+    (0, True, False),           # read-only: nothing changed
+])
+def test_temporary_file_left_behind(library, book, monkeypatch, age, read_only, removed):
+    """ (the process of a transformation killed: its file removed by the scan) """
+    import srcs.library.transform as transform_module
+
+    monkeypatch.setattr(transform_module, "ORPHAN_AGE", age)
+    tmp = Path(library.dirpath) / "Science" / ".ebookonline-transform-x1y2.tmp"
+    tmp.write_bytes(b"%PDF-1.7 half written")
+    other = Path(library.dirpath) / "Science" / ".ebookonline-other.tmp"
+    other.write_bytes(b"not a transformation")
+    library.read_only = read_only
+    library.rescan()
+    assert tmp.exists() is not removed
+    assert other.exists()
+    assert book.filename in [b.filename for b in library.get_booklist()]
+
+
 # --- optimization: resources per page
 
 def test_optimize(library):

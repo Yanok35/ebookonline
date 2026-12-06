@@ -33,7 +33,7 @@ from collections import namedtuple
 
 import pymupdf
 
-from srcs.common.files import sha1_file
+from srcs.common.files import remove_stale, sha1_file
 from srcs.library import fileops as bookfileops
 from srcs.library.caches import move_caches
 from srcs.library.fileops import BookFileError
@@ -60,6 +60,34 @@ TMP_SUFFIX = ".tmp"
 # The longest time of a transformation (its apply() and check(), in a
 # process of their own), in seconds
 TRANSFORM_TIMEOUT = 300
+
+# A temporary file of a transformation left behind (its process killed:
+# the server stopped, ...) is removed by the scan, once older than any
+# transformation in progress (seconds since its last change)
+ORPHAN_AGE = 3600
+
+
+def is_tmp_file(name):
+    """ Whether the file name is the one of a transformed file being written """
+    return name.startswith(TMP_PREFIX) and name.endswith(TMP_SUFFIX)
+
+
+def remove_tmpfile(path, read_only=False):
+    """
+    Remove the temporary file path of a transformation if it is left
+    behind: unchanged for ORPHAN_AGE; nothing in read-only mode. Returns
+    whether it was removed.
+    """
+    if read_only:
+        return False
+    try:
+        removed = remove_stale(path, ORPHAN_AGE)
+    except OSError as e:
+        log.warning("Temporary file of a transformation %s: can not remove it: %s", path, e)
+        return False
+    if removed:
+        log.warning("Temporary file of a transformation left behind, removed: %s", path)
+    return removed
 
 
 def _apply_and_check(conn, transformation, src, dst):

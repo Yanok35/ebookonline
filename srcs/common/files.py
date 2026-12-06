@@ -22,6 +22,7 @@
 import hashlib
 import os
 import tempfile
+import time
 
 
 class FileOperationError(Exception):
@@ -58,6 +59,21 @@ def remove_quietly(path):
         os.remove(path)
     except FileNotFoundError:
         pass
+
+
+def remove_stale(path, age):
+    """
+    Remove the file path if unchanged for age seconds (its status change
+    time: os.utime() can not set it back), quietly when it is already gone.
+    Returns whether it was removed; raises OSError.
+    """
+    try:
+        if time.time() - os.stat(path).st_ctime < age:
+            return False
+    except FileNotFoundError:
+        return False
+    remove_quietly(path)
+    return True
 
 
 def sha1_file(filename):
