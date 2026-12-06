@@ -115,10 +115,11 @@ def _word_costs(qword, vocabulary):
     return costs
 
 
-def fuzzy_search(books, query):
+def fuzzy_search(books, query, ranked=True):
     """
-    Books of 'books' whose file name matches 'query', most relevant first.
-    An empty query matches every book, in the original order.
+    Books of 'books' whose file name matches 'query', most relevant first,
+    or in their order when not ranked. An empty query matches every book,
+    in the original order.
     """
     query_norm = normalize(query)
     qwords = query_norm.split()
@@ -142,5 +143,6 @@ def fuzzy_search(books, query):
                 total += PHRASE_BONUS
             scored.append((total, rank, book))
 
-    scored.sort(key=lambda s: (s[0], s[1]))
+    if ranked:
+        scored.sort(key=lambda s: (s[0], s[1]))
     return [book for _, _, book in scored]

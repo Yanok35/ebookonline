@@ -19,7 +19,6 @@
 
 import calendar
 import os
-import json
 from functools import wraps
 from flask import Blueprint, abort, current_app, jsonify, make_response, redirect, render_template, request, send_from_directory, session, url_for
 from flask_wtf.csrf import generate_csrf, validate_csrf
@@ -191,90 +190,54 @@ def upload_check():
     return jsonify(existing=[n for n in names if incoming_exists(current_app.bookdir, n)])
 
 
-def most_read(books):
+def most_read_first(books):
     """
-    The books read by the logged in user (journal of the reader events),
-    the longest read first, then by file name
+    'books', those read by the logged in user (journal of the reader events)
+    first, the longest read first (then by file name), then the others in
+    their order
     """
     events_file = current_app.config.get("READER_EVENTS_FILE")
     minutes = reading_minutes(events_file, current_user_key()) if events_file else {}
-    read = [b for b in books if b.sha1 in minutes]
-    read.sort(key=lambda b: (-minutes[b.sha1], b.filename))
-    return read
+    return sorted(books, key=lambda b: (0, -minutes[b.sha1], b.filename)
+                  if b.sha1 in minutes else (1, 0, ""))
 
 
 @main.route('/browser_subset', methods=['GET', 'POST'])
 @login_required
 def browser_subset():
+    """
+    A subset ('subset-id', from 0) of SUBSET_NBBOOKS books of the library:
+    sorted first, if asked ('sorted': the latest added first, or 'read': the
+    books read by the user first), then filtered, in this order ('pinned':
+    the books pinned by the user; 'pat': the books matching the pattern,
+    most relevant first when not sorted). Header X-Book-Count: the number
+    of books of the whole list.
+    """
     d = current_app.bookdir
+    pins = current_app.userdata.pins(current_user_key())
 
     s = d.get_booklist()
-    sorted = request.values.get('sorted')
-    if request.values.get('read'):
-        s = most_read(s)
-        current_app.logger.debug("Books read by the user: %d", len(s))
-    elif sorted:
-        s = d.sort_by_date()
-        current_app.logger.debug("Books sorted by date: %d", len(s))
+    order = request.values.get('read') and "read" or request.values.get('sorted') and "date"
+    if order == "read":
+        s = most_read_first(s)
+    elif order == "date":
+        s = d.sort_by_date(s)
 
-    booklist = s
-
-    subset_id = int(request.values.get('subset-id'))
-
-    booklist = booklist[subset_id * SUBSET_NBBOOKS : subset_id * SUBSET_NBBOOKS + SUBSET_NBBOOKS]
-
-    return render_template("bookbox.html", books = booklist,
-                           pins = current_app.userdata.pins(current_user_key()))
-
-
-@main.route('/browser_search', methods=['GET', 'POST'])
-@login_required
-def browser_search():
-    d = current_app.bookdir
-
-    pins = current_app.userdata.pins(current_user_key())
-    pinned = request.values.get('pinned')
-    if pinned:
-        # the books pinned by the user
-        s = [b for b in d.get_booklist() if b.sha1 in pins]
-        current_app.logger.debug("Pinned books: %d", len(s))
-    else:
-        s = d.get_booklist()
-    if request.values.get('read'):
-        # the books read by the user, the longest read first
-        s = most_read(s)
-
+    if request.values.get('pinned'):
+        s = [b for b in s if b.sha1 in pins]
     pattern = request.values.get('pat')
     if pattern:
-        # typo tolerant, most relevant first
-        s = d.search(pattern, s)
-        current_app.logger.debug("Search %r: %d books", pattern, len(s))
+        # typo tolerant
+        s = d.search(pattern, s, ranked=not order)
+    current_app.logger.debug("Book list (order %s, pinned %s, pattern %r): %d books",
+                             order, bool(request.values.get('pinned')), pattern, len(s))
 
-    html = ""
-    if len(s) < 200:
+    subset_id = int(request.values.get('subset-id'))
+    booklist = s[subset_id * SUBSET_NBBOOKS : subset_id * SUBSET_NBBOOKS + SUBSET_NBBOOKS]
 
-        html += render_template("bookbox.html", books = s, pins = pins)
-
-    elif len(s) < 1000:
-
-        html += '   <div>\n'
-
-        for b in s:
-                html += '    <p><a href="' + url_for('.book_pdf', sha1 = b.sha1) + '">'
-                html += b.get_name_and_size_as_str()
-                html += "</a></p>\n"
-        html += '   </div>\n'
-
-    pluriel = 's' if len(s) > 1 else ''
-    info_text = ' | La recherche a identifiée ' + str(len(s)) + ' livre' + pluriel
-
-    # return a json
-    j = {
-        "body": html,
-        "info-text": info_text,
-    }
-
-    return json.dumps(j)
+    response = make_response(render_template("bookbox.html", books = booklist, pins = pins))
+    response.headers["X-Book-Count"] = str(len(s))
+    return response
 
 
 # Shown until the thumbnail of a book is generated

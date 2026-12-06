@@ -183,9 +183,9 @@ def test_pins_of_each_user(app, client, book):
         return "bookmark-active.svg" in c.get("/browser_subset?subset-id=0").text
 
     assert pinned_icon(client) and not pinned_icon(other)
-    # the filter "épinglés" of the search
+    # the filter "épinglés" of the list
     def pinned_search(c):
-        return json.loads(c.get("/browser_search?pat=&pinned=true").text)["body"]
+        return c.get("/browser_subset?subset-id=0&pinned=true").text
 
     assert book.sha1 in pinned_search(client) and book.sha1 not in pinned_search(other)
     # the book page

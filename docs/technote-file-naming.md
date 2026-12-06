@@ -17,8 +17,8 @@ Hetland, Magnus Lie, 2014.pdf`, and `Les Misérables - Hugo, Victor,
 2012.pdf` for a book without subtitle.
 
 The subtitle is in the default pattern because the search of the library
-(`/browser_search`) is done on the file names: the words of the subtitle,
-often many, find the book too.
+(`/browser_subset`, `pat`) is done on the file names: the words of the
+subtitle, often many, find the book too.
 
 | Variable | Value |
 |----------|-------|
