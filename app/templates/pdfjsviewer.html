@@ -7,13 +7,14 @@
 
     <title>{{ titre }}</title>
 
-    <!-- PDF.js -->
-    <script src="{{ url_for('static', filename='libs/pdf.min_3.11.174.js')}}"></script>
+    <!-- PDF.js (legacy build: older browsers), a module: it sets
+         globalThis.pdfjsLib before DOMContentLoaded -->
+    <script type="module" src="{{ url_for('static', filename='libs/pdfjs-6.5.438/pdf.min.mjs') }}"></script>
 
     <!-- Feuille de style officielle de PDF.js pour la couche de texte -->
     <link
         rel="stylesheet"
-        href="{{ url_for('static', filename='libs/pdf_viewer.min_3.11.174.css')}}"
+        href="{{ url_for('static', filename='libs/pdfjs-6.5.438/pdf_viewer.css') }}"
     >
 
     <style>
@@ -1977,18 +1978,18 @@
                 }
 
                 if (
-                    typeof pdfjsLib.renderTextLayer !== "function"
+                    typeof pdfjsLib.TextLayer !== "function"
                 ) {
                     throw new Error(
-                        "La fonction renderTextLayer de PDF.js " +
+                        "La classe TextLayer de PDF.js " +
                         "n'est pas disponible. Vérifiez que le " +
-                        "fichier pdf.min.js correspond bien à la " +
-                        "version 3.11.174."
+                        "fichier pdf.min.mjs correspond bien à la " +
+                        "version 6.5.438."
                     );
                 }
 
                 pdfjsLib.GlobalWorkerOptions.workerSrc =
-                    "{{ url_for('static', filename='libs/pdf.worker.min_3.11.174.js')}}";
+                    "{{ url_for('static', filename='libs/pdfjs-6.5.438/pdf.worker.min.mjs') }}";
 
                 const loadingTask = pdfjsLib.getDocument({
                     url: PDF_URL,
@@ -1999,7 +2000,15 @@
                     stopAtErrors: false,
                     // no code generated from the fonts of the PDF
                     // file (CVE-2024-4367)
-                    isEvalSupported: false
+                    isEvalSupported: false,
+                    // the files of pdf.js, read when a document needs
+                    // them: CMaps of the fonts not embedded (Chinese,
+                    // Japanese, Korean), standard fonts not embedded,
+                    // decoders (JPEG 2000, JBIG2, ICC profiles)
+                    cMapUrl: "{{ url_for('static', filename='libs/pdfjs-6.5.438/cmaps/') }}",
+                    standardFontDataUrl: "{{ url_for('static', filename='libs/pdfjs-6.5.438/standard_fonts/') }}",
+                    wasmUrl: "{{ url_for('static', filename='libs/pdfjs-6.5.438/wasm/') }}",
+                    iccUrl: "{{ url_for('static', filename='libs/pdfjs-6.5.438/iccs/') }}"
                 });
 
                 pdfDoc = await loadingTask.promise;
@@ -3018,31 +3027,38 @@
             layer.style.height =
                 viewport.height + "px";
 
+            /*
+             * The CSS variables of the text layer, set by the
+             * viewer of PDF.js on its pages (.pdfViewer .page).
+             */
             layer.style.setProperty(
                 "--scale-factor",
                 scale
             );
 
+            layer.style.setProperty(
+                "--total-scale-factor",
+                viewport.scale * (viewport.userUnit || 1)
+            );
+
+            layer.style.setProperty("--scale-round-x", "1px");
+            layer.style.setProperty("--scale-round-y", "1px");
+
             info.shell.appendChild(layer);
 
             info.textLayer = layer;
 
-            const textDivs = [];
-            const textContentItemsStr = [];
-
             const renderTask =
-                pdfjsLib.renderTextLayer({
-                    textContent,
+                new pdfjsLib.TextLayer({
+                    textContentSource: textContent,
                     container: layer,
-                    viewport,
-                    textDivs,
-                    textContentItemsStr
+                    viewport
                 });
 
             info.textLayerTask = renderTask;
 
             try {
-                await renderTask.promise;
+                await renderTask.render();
 
                 if (
                     destroyed ||
@@ -3144,7 +3160,7 @@
                 }
 
                 const renderTask = pdfPage.render({
-                    canvasContext: context,
+                    canvas,
                     viewport,
 
                     transform: outputScale !== 1
@@ -3323,10 +3339,16 @@
 
                 if (!annotation.rect) continue;
 
-                const rectangle =
-                    viewport.convertToViewportRectangle(
-                        annotation.rect
-                    );
+                /*
+                 * (no convertToViewportRectangle since PDF.js 6.1:
+                 * both corners converted)
+                 */
+                const [x1, y1, x2, y2] = annotation.rect;
+
+                const rectangle = [
+                    ...viewport.convertToViewportPoint(x1, y1),
+                    ...viewport.convertToViewportPoint(x2, y2)
+                ];
 
                 const left = Math.min(
                     rectangle[0],
@@ -4819,7 +4841,19 @@
         // DÉMARRAGE
         // =========================================
 
-        initialize();
+        /*
+         * PDF.js is a module: run after this script, before
+         * DOMContentLoaded.
+         */
+        if (document.readyState === "loading") {
+            document.addEventListener(
+                "DOMContentLoaded",
+                initialize,
+                { once: true }
+            );
+        } else {
+            initialize();
+        }
 
         // =========================================
         // NETTOYAGE
@@ -4857,7 +4891,7 @@
                 }
 
                 if (pdfDoc) {
-                    pdfDoc.destroy();
+                    pdfDoc.loadingTask.destroy();
                 }
             }
         );
