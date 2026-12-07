@@ -58,6 +58,32 @@ draws (MuPDF `page.clean_contents(sanitize=True)`, then saved with
 The rendering itself is not the problem here: MuPDF draws a page of this
 book in 1 to 36 ms (151 ms for the cover, a CMYK JPEG of 2325×2850).
 
+## The reader: pdf.js
+
+The reader (`app/templates/pdfjsviewer.html`) is a viewer of its own on the
+base API of pdf.js (`getDocument`, `getPage`, `render`, `TextLayer`,
+`getAnnotations`, `getOutline`, ...), not the viewer of pdf.js.
+
+- **pdf.js 6.5.438, legacy build**: Chrome 125+, Safari / iPadOS 18+,
+  Firefox ESR (the modern build: the latest browsers only). Static files in
+  `app/static/libs/pdfjs-6.5.438/`: `pdf.min.mjs` (a module, it sets
+  `globalThis.pdfjsLib`), `pdf.worker.min.mjs`, `pdf_viewer.css` (the text
+  layer), and the files read when a document needs them: `cmaps/` (fonts
+  not embedded, Chinese, Japanese, Korean), `standard_fonts/`, `wasm/`
+  (JPEG 2000, JBIG2, ICC profiles), `iccs/` (CMYK).
+- `isEvalSupported: false`: no code generated from the fonts of a PDF file
+  (CVE-2024-4367).
+- The text layer depends on CSS variables the viewer of pdf.js sets on its
+  pages (`--total-scale-factor`, `--scale-round-x/y`): set on our layer.
+
+Compared with pdf.js 3.11.174, on 15 books of the library and 3 made ones
+(sample pages: canvas, text layer, links, search, selection, zoom): the
+same downloads and times; JPEG 2000 images drawn right (garbled before);
+the text layer over the text drawn (shifted by up to 20 px before); spaces
+in the text found (search, copy); CJK text without embedded fonts now
+searchable and selectable. pdf.js still loads every resource a page
+declares (above).
+
 ## Indicators
 
 `srcs/pdf/stats.py` measures them with PyMuPDF, without rendering: one pass

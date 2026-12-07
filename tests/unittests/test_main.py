@@ -246,6 +246,33 @@ def test_book_reader_notes_mockup(client, book):
     assert f'const DOCUMENT_ID = "{book.sha1}";' in html
 
 
+def test_reader_no_eval_in_pdfjs(client, book):
+    """ pdf.js generates no code from the fonts of a PDF file (CVE-2024-4367) """
+    html = client.get(f"/reader/{book.sha1}").text
+    assert "isEvalSupported: false" in html
+
+
+def test_reader_pdfjs_files(app, client, book):
+    """ pdf.js (a module) and the files it reads: all served """
+    html = client.get(f"/reader/{book.sha1}").text
+    assert '<script type="module" src="/static/libs/pdfjs-6.5.438/pdf.min.mjs">' in html
+    assert "new pdfjsLib.TextLayer({" in html and "renderTextLayer" not in html
+    urls = re.findall(r'"(/static/libs/pdfjs-[^"]+)"', html)
+    assert {u.rsplit("/", 2)[-2] if u.endswith("/") else u.rsplit("/", 1)[-1] for u in urls} == {
+        "pdf.min.mjs", "pdf_viewer.css", "pdf.worker.min.mjs", "cmaps", "standard_fonts", "wasm", "iccs"}
+    for url in urls:
+        if not url.endswith("/"):
+            response = client.get(url)
+            assert response.status_code == 200, url
+            if url.endswith(".mjs"):
+                # (a module: refused by the browser without a JavaScript type)
+                assert response.mimetype == "text/javascript", url
+    for url in ["cmaps/UniGB-UTF16-H.bcmap", "standard_fonts/FoxitSerif.pfb", "wasm/openjpeg.wasm",
+                "wasm/openjpeg_nowasm_fallback.js", "wasm/jbig2.wasm", "wasm/qcms_bg.wasm",
+                "iccs/CGATS001Compat-v2-micro.icc"]:
+        assert client.get("/static/libs/pdfjs-6.5.438/" + url).status_code == 200, url
+
+
 def test_reader_notes_hidden_until_their_page_is_drawn(client, book):
     """ not on top of the margin while the document loads """
     html = client.get(f"/reader/{book.sha1}").text
