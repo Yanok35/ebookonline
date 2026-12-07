@@ -246,6 +246,12 @@ def test_book_reader_notes_mockup(client, book):
     assert f'const DOCUMENT_ID = "{book.sha1}";' in html
 
 
+def test_reader_no_eval_in_pdfjs(client, book):
+    """ pdf.js generates no code from the fonts of a PDF file (CVE-2024-4367) """
+    html = client.get(f"/reader/{book.sha1}").text
+    assert "isEvalSupported: false" in html
+
+
 def test_reader_notes_hidden_until_their_page_is_drawn(client, book):
     """ not on top of the margin while the document loads """
     html = client.get(f"/reader/{book.sha1}").text

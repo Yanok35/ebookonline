@@ -1996,7 +1996,10 @@
                     disableRange: false,
                     disableStream: true,
                     disableAutoFetch: true,
-                    stopAtErrors: false
+                    stopAtErrors: false,
+                    // no code generated from the fonts of the PDF
+                    // file (CVE-2024-4367)
+                    isEvalSupported: false
                 });
 
                 pdfDoc = await loadingTask.promise;
